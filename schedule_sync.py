@@ -1,8 +1,8 @@
 """Keep thermostat schedules in sync with Home Assistant schedule helpers.
 
 Each T-series thermostat can be linked to one schedule helper (its "schedule
-source"). About once a minute, and whenever the source changes, the helper is
-converted to thermostat periods. The schedule is only sent to the thermostat
+source"). Every five minutes, and right after any edit to the source, the helper
+is converted to thermostat periods. The schedule is only sent to the thermostat
 when that conversion differs from what was last sent successfully. Before
 sending, the thermostat's current schedule is read; if it already matches,
 nothing is sent. After sending, the schedule is read back to confirm the
@@ -24,7 +24,7 @@ from aiolyric.const import BASE_URL
 from aiolyric.objects.device import LyricDevice
 from aiolyric.objects.location import LyricLocation
 
-from homeassistant.const import EVENT_STATE_CHANGED
+from homeassistant.const import EVENT_STATE_CHANGED, EVENT_STATE_REPORTED
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -52,7 +52,7 @@ from .schedule_convert import (
 
 _LOGGER = logging.getLogger(__name__)
 
-CHECK_INTERVAL = timedelta(seconds=60)
+CHECK_INTERVAL = timedelta(minutes=5)
 THERMOSTAT_READ_INTERVAL = timedelta(hours=6)
 RETRY_AFTER = timedelta(minutes=15)
 VERIFY_DELAY_SECONDS = 5
@@ -153,13 +153,16 @@ class ScheduleSyncManager:
                 self.hass, self._interval_read, THERMOSTAT_READ_INTERVAL
             )
         )
-        self._unsubs.append(
-            self.hass.bus.async_listen(
-                EVENT_STATE_CHANGED,
-                self._handle_source_state_change,
-                event_filter=self._is_source_event,
+        # An edit that leaves the helper's state and next event alone (say, a time
+        # on another day) only fires state_reported, so listen for both.
+        for event_type in (EVENT_STATE_CHANGED, EVENT_STATE_REPORTED):
+            self._unsubs.append(
+                self.hass.bus.async_listen(
+                    event_type,
+                    self._handle_source_state_change,
+                    event_filter=self._is_source_event,
+                )
             )
-        )
         self._unsubs.append(async_at_started(self.hass, self._async_started))
 
     @callback
@@ -406,7 +409,7 @@ class ScheduleSyncManager:
         component = self.hass.data.get(DATA_INSTANCES, {}).get("schedule")
         if component is None or component.get_entity(entity_id) is None:
             # Not loaded right now: deleted, or its configuration failed to load.
-            # Checking first avoids a service-call warning every minute.
+            # Checking first avoids a service-call warning on every check.
             raise ScheduleError(
                 "this schedule helper isn't loaded in Home Assistant (deleted, or "
                 "its configuration failed to load); nothing is sent until it's back"
