@@ -18,7 +18,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
-from . import LyricDeviceEntity
+from . import LyricDeviceEntity, emergency_heat_active
 from .const import (
     DOMAIN,
     LYRIC_EXCEPTIONS,
@@ -109,11 +109,7 @@ class LyricEmergencyHeatSwitch(LyricDeviceEntity, SwitchEntity):
     def is_on(self) -> bool:
         """Return true if emergency heat is enabled."""
         try:
-            device = self.device
-            return (
-                device.changeable_values.emergency_heat_active or
-                device.settings.attributes.get("specialMode", {}).get("emergencyHeatActive", False)
-            )
+            return emergency_heat_active(self.device)
         except Exception as e:
             _LOGGER.error("Error checking emergency heat status: %s", e)
             return False
