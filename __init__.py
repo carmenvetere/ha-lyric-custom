@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 from datetime import timedelta
 import logging
+import time
+from typing import Any
 
 from aiohttp.client_exceptions import ClientResponseError
 from aiolyric import Lyric
@@ -35,7 +37,7 @@ from .api import (
     LyricLocalOAuth2Implementation,
     OAuth2SessionLyric,
 )
-from .const import DOMAIN
+from .const import DOMAIN, LYRIC_HVAC_MODE_EMERGENCY_HEAT
 from .schedule_sync import ScheduleSyncManager
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -228,6 +230,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         update_interval=timedelta(seconds=300),
     )
 
+    # The last mode Home Assistant asked each thermostat for, and when
+    coordinator.requested_modes = {}
+
     # Store custom priority function for entities to use
     coordinator.set_room_priority = set_room_priority
 
@@ -271,6 +276,21 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return unload_ok
 
 
+# How long a mode Home Assistant just asked for outranks the reported emergency
+# heat flag, which can still be the old one until the next refreshes.
+_REQUESTED_MODE_SECONDS = 120
+
+
+def emergency_heat_active(device: LyricDevice) -> bool:
+    """Return True while the thermostat reports emergency heat is on."""
+    return bool(
+        device.changeable_values.emergency_heat_active
+        or (device.settings.attributes.get("specialMode") or {}).get(
+            "emergencyHeatActive", False
+        )
+    )
+
+
 class LyricEntity(CoordinatorEntity[DataUpdateCoordinator[Lyric]]):
     """Defines a base Honeywell Lyric entity."""
 
@@ -288,10 +308,45 @@ class LyricEntity(CoordinatorEntity[DataUpdateCoordinator[Lyric]]):
         self._key = key
         self._location = location
         self._mac_id = device.mac_id
-        self._update_thermostat = coordinator.data.update_thermostat
         self._update_fan = coordinator.data.update_fan
         # Use custom PUT-based priority update (aiolyric uses POST which is wrong)
         self._update_priority = coordinator.set_room_priority
+
+    async def _update_thermostat(
+        self,
+        location: LyricLocation,
+        device: LyricDevice,
+        mode: str | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Change the thermostat, keeping emergency heat on unless asked otherwise.
+
+        Every change has to include a mode, and aiolyric fills in the reported
+        one. That still reads "Heat" during emergency heat, so changing only a
+        temperature or a hold would turn emergency heat off.
+        """
+        requested = self.coordinator.requested_modes
+        if mode is not None:
+            await self.coordinator.data.update_thermostat(
+                location, device, mode=mode, **kwargs
+            )
+            requested[self._mac_id] = (mode, time.monotonic())
+            return
+
+        last_mode, asked_at = requested.get(self._mac_id, (None, 0.0))
+        if last_mode and time.monotonic() - asked_at < _REQUESTED_MODE_SECONDS:
+            keep_emergency = last_mode == LYRIC_HVAC_MODE_EMERGENCY_HEAT
+        else:
+            keep_emergency = (
+                device.changeable_values.mode == "Heat"
+                and emergency_heat_active(device)
+            )
+        await self.coordinator.data.update_thermostat(
+            location,
+            device,
+            mode=LYRIC_HVAC_MODE_EMERGENCY_HEAT if keep_emergency else None,
+            **kwargs,
+        )
 
     @property
     def unique_id(self) -> str:

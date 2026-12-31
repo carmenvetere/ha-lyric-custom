@@ -1,7 +1,7 @@
 {
   "domain": "lyric_custom",
   "name": "Honeywell Lyric Custom",
-  "version": "2.4",
+  "version": "2.5",
   "codeowners": ["@timmo001"],
   "config_flow": true,
   "dependencies": ["application_credentials"],
